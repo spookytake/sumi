@@ -3,6 +3,11 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDownToLine,
+  History,
+  BookmarkPlus,
+  Share2,
+  FileDown,
+  Printer,
   ArrowRight,
   BookOpen,
   Check,
@@ -23,10 +28,21 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { MAX_LENGTH, type Result, asText, sample, discussion, extended } from '../lib/meeting'
+import {
+  markdown,
+  locate,
+  MAX_LENGTH,
+  type Result,
+  asText,
+  sample,
+  discussion,
+  extended,
+} from '../lib/meeting'
 import Notes from './notes'
 
-type Dialog = 'help' | 'reset' | 'replace' | null
+import Voice from './voice'
+type Entry = { text: string; result: Result; date: string }
+type Dialog = 'history' | 'help' | 'reset' | 'replace' | null
 
 export default function Studio({
   preview,
@@ -35,6 +51,8 @@ export default function Studio({
   preview: boolean
   provider: string | null
 }) {
+  const [drag, setDrag] = useState(false)
+  const [language, setLanguage] = useState('ru')
   const [text, setText] = useState('')
   const [result, setResult] = useState<Result | null>(null)
   const [busy, setBusy] = useState(false)
@@ -52,6 +70,49 @@ export default function Studio({
   const pending = useRef('')
   const controller = useRef<AbortController | null>(null)
   const messageTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [recording, setRecording] = useState(false)
+  const locked = busy || recording
+  const [active, select] = useState(-1)
+  const [undo, setUndo] = useState<{ text: string; result: Result | null } | null>(null)
+  const [saved, setSaved] = useState<Entry[]>([])
+  const source = useRef<HTMLDivElement>(null)
+  const range = locate(text, result?.tasks[active]?.quote ?? '')
+  useEffect(() => {
+    const box = source.current,
+      mark = box?.querySelector('mark')
+    if (box && mark) box.scrollTop = mark.offsetTop - box.clientHeight / 2 + mark.offsetHeight / 2
+  }, [active, result])
+  useEffect(() => {
+    try {
+      const list = JSON.parse(localStorage.getItem('sumi-saved') || '[]')
+      if (Array.isArray(list)) setSaved(list)
+    } catch {}
+  }, [])
+  function store(list: Entry[]) {
+    try {
+      localStorage.setItem('sumi-saved', JSON.stringify(list))
+      setSaved(list)
+      return true
+    } catch {
+      notify('Не удалось записать историю')
+      return false
+    }
+  }
+  function restore(entry: { text: string; result: Result | null }) {
+    edit(entry.text)
+    setResult(entry.result)
+    setDialog(null)
+    setUndo(null)
+  }
+  async function share() {
+    if (!result) return
+    if (!navigator.share) return copy()
+    try {
+      await navigator.share({ text: asText(result) })
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') notify('Не удалось поделиться')
+    }
+  }
   const over = text.length > MAX_LENGTH
 
   useEffect(() => {
@@ -63,6 +124,14 @@ export default function Studio({
     }
     function escape(e: KeyboardEvent) {
       if (e.key === 'Escape') setMenu(false)
+      if (e.key === 'F1') {
+        e.preventDefault()
+        if (!document.querySelector('dialog[open]')) setDialog('help')
+      }
+      if (e.altKey && e.code === 'KeyO' && !document.querySelector('dialog[open]')) {
+        e.preventDefault()
+        file.current?.click()
+      }
     }
     window.addEventListener('pointerdown', outside)
     window.addEventListener('keydown', escape)
@@ -89,6 +158,8 @@ export default function Studio({
     messageTimer.current = setTimeout(() => setToast(''), 2600)
   }
   function edit(value: string) {
+    select(-1)
+    setUndo(null)
     setValidation('')
     setError('')
     setText(value)
@@ -102,6 +173,7 @@ export default function Studio({
       return
     }
     edit(value)
+    if (!value && text) setUndo({ text, result })
     setDialog(null)
     requestAnimationFrame(() => {
       editor.current?.focus()
@@ -109,7 +181,7 @@ export default function Studio({
     })
   }
   async function upload(f?: File) {
-    if (!f || busy) return
+    if (!f || locked) return
     if (!f.name.toLowerCase().endsWith('.txt')) {
       setValidation('Подойдёт текстовый файл .txt в кодировке UTF-8.')
       return
@@ -130,7 +202,8 @@ export default function Studio({
     }
   }
   async function run() {
-    if (controller.current) return
+    if (controller.current || recording) return
+    select(-1)
     setMenu(false)
     if (!text.trim() || over) {
       setValidation(
@@ -154,7 +227,7 @@ export default function Studio({
       const response = await fetch('/api/summary', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, language }),
         signal: request.signal,
       })
       const data = await response.json().catch(() => null)
@@ -182,19 +255,19 @@ export default function Studio({
       notify('Буфер обмена недоступен. Скачайте текст.')
     }
   }
-  function download() {
+  function download(md = false) {
     if (!result) return
     const url = URL.createObjectURL(
-      new Blob([asText(result)], { type: 'text/plain;charset=utf-8' }),
+      new Blob([md ? markdown(result) : asText(result)], { type: 'text/plain;charset=utf-8' }),
     )
     const a = document.createElement('a')
     a.href = url
-    a.download = 'Sumi — итоги встречи.txt'
+    a.download = 'Sumi — итоги встречи.' + (md ? 'md' : 'txt')
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 2000)
   }
   return (
-    <div className={'page' + (dark ? ' dark' : '')}>
+    <div className={'page' + (dark ? ' dark' : '') + (text.trim() ? ' working' : '')}>
       <header>
         <div className="wrap bar">
           <div className="brand">
@@ -202,8 +275,22 @@ export default function Studio({
             Sumi
           </div>
           <nav>
+            <button
+              className="icon"
+              disabled={locked}
+              title="История"
+              onClick={() => setDialog('history')}
+            >
+              <History />
+            </button>
+            {undo && !text && <button onClick={() => restore(undo)}>Вернуть</button>}
             {text.trim() && (
-              <button className="new" disabled={busy} onClick={() => replace('')}>
+              <button
+                className="new"
+                aria-label="Новая встреча"
+                disabled={locked}
+                onClick={() => replace('')}
+              >
                 <Plus />
                 Новая встреча
               </button>
@@ -257,22 +344,86 @@ export default function Studio({
                   e.target.value = ''
                 }}
               />
-              <button
-                className="upload"
-                disabled={busy}
-                title="Текстовый файл .txt"
-                onClick={() => file.current?.click()}
-              >
-                <FileUp />
-                Загрузить .txt
-              </button>
+              <div className="tools">
+                <Voice
+                  notify={notify}
+                  recording={recording}
+                  setRecording={setRecording}
+                  disabled={busy || !!result}
+                  append={(v) => {
+                    setText((old) => old + (old ? ' ' : '') + v)
+                    setValidation('')
+                    setError('')
+                    setUndo(null)
+                  }}
+                />
+                <button
+                  aria-label="Загрузить .txt"
+                  className="upload"
+                  disabled={locked}
+                  title="Текстовый файл .txt"
+                  onClick={() => file.current?.click()}
+                >
+                  <FileUp />
+                  Загрузить .txt
+                </button>
+              </div>
             </div>
-            <div className={'editor' + (validation || over ? ' invalid' : '')}>
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('Files')) {
+                  e.preventDefault()
+                  if (!locked) setDrag(true)
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false)
+              }}
+              onDrop={(e) => {
+                setDrag(false)
+                if (e.dataTransfer.files.length) {
+                  e.preventDefault()
+                  void upload(e.dataTransfer.files[0])
+                }
+              }}
+              className={
+                'editor' + (drag ? ' dragging' : '') + (validation || over ? ' invalid' : '')
+              }
+            >
+              {range && (
+                <>
+                  <div className="source" ref={source}>
+                    {text.slice(0, range[0])}
+                    <mark>{text.slice(range[0], range[1])}</mark>
+                    {text.slice(range[1])}
+                  </div>
+                  <div className="back">
+                    <button
+                      onClick={() => {
+                        select(-1)
+                        requestAnimationFrame(() => editor.current?.focus())
+                      }}
+                    >
+                      К тексту
+                    </button>
+                    <button
+                      onClick={() =>
+                        output.current
+                          ?.querySelector('details[open]')
+                          ?.scrollIntoView({ block: 'center' })
+                      }
+                    >
+                      К задаче ↓
+                    </button>
+                  </div>
+                </>
+              )}
               <textarea
                 id="meeting"
                 ref={editor}
                 value={text}
-                readOnly={busy}
+                readOnly={locked}
+                hidden={!!range}
                 spellCheck={false}
                 aria-invalid={Boolean(validation || over)}
                 aria-describedby="hint"
@@ -283,18 +434,12 @@ export default function Studio({
                     void run()
                   }
                 }}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  if (e.dataTransfer.files.length) {
-                    e.preventDefault()
-                    void upload(e.dataTransfer.files[0])
-                  }
-                }}
+
                 placeholder="Вставьте сюда текст встречи…"
               />
               <div className="editor-bottom">
                 <div className="picker" ref={picker}>
-                  <button className="example" disabled={busy} onClick={() => replace(sample)}>
+                  <button className="example" disabled={locked} onClick={() => replace(sample)}>
                     <BookOpen />
                     Вставить пример
                   </button>
@@ -302,7 +447,7 @@ export default function Studio({
                     className="more"
                     aria-label="Другие примеры"
                     aria-expanded={menu}
-                    disabled={busy}
+                    disabled={locked}
                     onClick={() => setMenu(!menu)}
                   >
                     <ChevronDown />
@@ -320,12 +465,27 @@ export default function Studio({
                 </span>
               </div>
             </div>
+            {!preview && (
+              <label className="lang">
+                Язык резюме и задач
+                <select
+                  value={language}
+                  disabled={locked}
+                  onChange={(e) => setLanguage(e.target.value)}
+                >
+                  <option value="ru">Русский</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+            )}
             <div id="hint" role="alert">
-              {validation || (over ? 'Сократите расшифровку до 24 000 символов.' : '')}
+              {recording
+                ? 'Идёт диктовка · нажмите ■ для остановки'
+                : validation || (over ? 'Сократите расшифровку до 24 000 символов.' : '')}
             </div>
             <button
               className="submit"
-              disabled={busy}
+              disabled={locked}
               onClick={run}
               aria-keyshortcuts="Control+Enter Meta+Enter"
             >
@@ -358,6 +518,22 @@ export default function Studio({
                 <div className="tools">
                   <button
                     className="icon"
+                    title="Сохранить в историю"
+                    onClick={() => setDialog('history')}
+                  >
+                    <BookmarkPlus />
+                  </button>
+                  <button className="icon" title="Поделиться" onClick={share}>
+                    <Share2 />
+                  </button>
+                  <button className="icon" title="Печать или PDF" onClick={() => window.print()}>
+                    <Printer />
+                  </button>
+                  <button className="icon" title="Скачать Markdown" onClick={() => download(true)}>
+                    <FileDown />
+                  </button>
+                  <button
+                    className="icon"
                     title="Скопировать"
                     aria-label="Скопировать"
                     onClick={copy}
@@ -368,7 +544,7 @@ export default function Studio({
                     className="icon"
                     title="Скачать .txt"
                     aria-label="Скачать .txt"
-                    onClick={download}
+                    onClick={() => download()}
                   >
                     <ArrowDownToLine />
                   </button>
@@ -393,7 +569,13 @@ export default function Studio({
                   </button>
                 </div>
               ) : result ? (
-                <Notes result={result} />
+                <Notes
+                  result={result}
+                  change={setResult}
+                  active={active}
+                  select={select}
+                  notify={notify}
+                />
               ) : (
                 <div className="center empty">
                   <img className="crane" alt="" src="/crane.webp" />
@@ -414,7 +596,7 @@ export default function Studio({
         {preview
           ? 'Режим просмотра · доступны три готовых примера'
           : provider
-            ? `Текст обрабатывает ${provider}. Sumi не хранит историю встреч.`
+            ? `Текст обрабатывает ${provider}. История сохраняется только по вашему выбору в браузере.`
             : 'Сервис пока не подключён к модели.'}
       </footer>
       <div role="status" className={'toast' + (toast ? ' shown' : '')}>
@@ -432,9 +614,64 @@ export default function Studio({
           <button className="icon close" aria-label="Закрыть" onClick={() => setDialog(null)}>
             <X />
           </button>
-          {dialog === 'help' ? (
+          {dialog === 'history' ? (
+            <>
+              <h2>История встреч</h2>
+              <p>
+                Сохраняйте расшифровку и итоги вручную. Они будут доступны всем, кто пользуется этим
+                профилем браузера. До 10 встреч.
+              </p>
+              {result && (
+                <button
+                  className="submit"
+                  onClick={() => {
+                    const next = saved.filter((e) => e.text !== text)
+                    if (next.length >= 10) {
+                      alert('Удалите одну из сохранённых встреч.')
+                      return
+                    }
+                    if (
+                      store([{ text, result, date: new Date().toLocaleString('ru-RU') }, ...next])
+                    ) {
+                      setDialog(null)
+                      notify('Сохранено в этом браузере')
+                    }
+                  }}
+                >
+                  Сохранить текущую встречу
+                </button>
+              )}
+              {!saved.length && <p>Пока нет сохранённых встреч.</p>}
+              {saved.map((e, i) => (
+                <div className="entry" key={e.date + i}>
+                  <button
+                    onClick={() => {
+                      if (!text || confirm('Заменить текущую встречу сохранённой?')) restore(e)
+                    }}
+                  >
+                    <small>{e.date}</small>
+                    {e.result.summary.slice(0, 100)}
+                  </button>
+                  <button
+                    className="icon"
+                    title="Удалить встречу"
+                    onClick={() => {
+                      if (confirm('Удалить эту запись из истории?'))
+                        store(saved.filter((_, j) => i !== j))
+                    }}
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              ))}
+            </>
+          ) : dialog === 'help' ? (
             <>
               <h2>Как это работает</h2>
+              <p>
+                F1 — справка · Alt + O — открыть TXT · Ctrl или ⌘ + Enter — обработать текст в поле
+                ввода · Esc — закрыть окно.
+              </p>
               <p>
                 Вставьте текст или загрузите файл .txt до 24 000 символов. Чтобы попробовать без
                 своих данных, выберите пример под полем.

@@ -7,12 +7,12 @@ import { examples } from '../lib/examples'
 const id = 'deepseek/deepseek-v4.1-flash-1214-free'
 process.env.ORCAROUTER_API_KEY = 'orca-test'
 process.env.GROQ_API_KEY = 'must-not-use'
-function send() {
+function send(language = 'ru') {
   return POST(
     new Request('http://localhost/api/summary', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: sample }),
+      body: JSON.stringify({ text: sample, language }),
     }),
   )
 }
@@ -45,13 +45,17 @@ test('OrcaRouter проверяет тариф без ключа, затем о�
     })
   })
   assert.deepEqual(await (await send()).json(), { ...examples.get(sample), demo: false })
+  assert.equal((await send('invalid')).status, 400)
+  assert.equal((await send('en')).status, 200)
+  const payload = JSON.parse(String(mock.mock.calls[3].arguments[1]?.body))
+  assert.match(payload.messages[0].content, /английском/)
   tooLong = true
   assert.equal((await send()).status, 413)
   denied = true
   const response = await send()
   assert.equal(response.status, 503)
   assert.match((await response.json()).error, /GitHub/)
-  assert.equal(mock.mock.callCount(), 6)
+  assert.equal(mock.mock.callCount(), 8)
 })
 test('При платном тарифе или исчезновении модели расшифровка не отправляется', async (t) => {
   let data: unknown[] = []

@@ -1,0 +1,32 @@
+name: Sumi CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUMI_PREVIEW: 'true'
+      SUMI_URL: http://127.0.0.1:3217
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Check production build in Chromium
+        run: |
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3217 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS "$SUMI_URL" -o /dev/null
+          npm run e2e

@@ -61,7 +61,8 @@ try {
   assert.equal(await page.locator('details').count(), 2)
   assert.doesNotMatch((await page.locator('details').allInnerTexts()).join(' '), /пятниц/)
   await page.locator('summary').first().click()
-  await page.getByText('Аня подготовит макет', { exact: true }).waitFor()
+  await page.locator('.source mark').waitFor()
+  assert.equal(await page.locator('.source mark').innerText(), 'Аня подготовит макет')
   await btn('Скопировать').click()
   await page.getByText('Итоги скопированы').waitFor()
   const copied = await page.evaluate(() => navigator.clipboard.readText())
@@ -132,6 +133,36 @@ try {
   await submit.click()
   await page.locator('article').waitFor()
   await expectFit()
+  await page.locator('summary').first().click()
+  await page.locator('.row input').first().check()
+  await page.getByTitle('Изменить задачу').first().click()
+  await page.locator('input[name=deadline]').fill('завтра')
+  await btn('Сохранить').click()
+  await page.getByText('завтра', { exact: true }).waitFor()
+  await page.getByTitle('Скопировать задачу').first().click()
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /✓ Аня.*завтра/)
+  const [md] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTitle('Скачать Markdown').click(),
+  ])
+  assert.ok((await readFile(await md.path(), 'utf8')).includes('- [x] Аня'))
+  await page.getByTitle('Сохранить в историю').click()
+  await btn('Сохранить текущую встречу').click()
+  await btn('Новая встреча').click()
+  await btn('Очистить').click()
+  await btn('Вернуть').click()
+  assert.ok(await page.locator('.row input').first().isChecked())
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTitle('История', { exact: true }).click()
+  await page.locator('.entry button').first().click()
+  await page.getByText('завтра', { exact: true }).waitFor()
+  await btn('Тёмная тема').click()
+  await page.locator('summary').first().click()
+  for (const width of [320, 390, 768, 1366]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expectFit()
+    if (width === 390) await shot('mobile-active')
+  }
   assert.deepEqual(bugs, [])
   console.log(
     'OK: validation, examples, sources, clipboard, download, reset, file, retry, loading, cancellation, themes and mobile.',

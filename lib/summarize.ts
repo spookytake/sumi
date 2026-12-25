@@ -96,6 +96,7 @@ export async function summarize(
   text: string,
   provider: Provider,
   signal: AbortSignal,
+  language: 'ru' | 'en' = 'ru',
 ): Promise<Meeting> {
   if (provider.name === 'OrcaRouter') {
     // Free models rotate. Fail closed before sending the transcript or key.
@@ -129,7 +130,16 @@ export async function summarize(
     body: JSON.stringify({
       model: provider.model,
       messages: [
-        { role: 'system', content: instructions },
+        {
+          role: 'system',
+          content:
+            language === 'en'
+              ? instructions.replace(
+                  'на русском языке',
+                  'поля summary и title на английском языке. quote, owner и deadline сохраняй на языке оригинала',
+                )
+              : instructions,
+        },
         { role: 'user', content: JSON.stringify({ transcript: text }) },
       ],
       ...options,

@@ -65,6 +65,9 @@ export async function POST(request: Request) {
   )
     return error('Введите текст встречи.', 400)
   if (body.text.length > MAX_LENGTH) return error('Сократите расшифровку до 24 000 символов.', 413)
+  const language = 'language' in body ? body.language : 'ru'
+  if (language !== 'ru' && language !== 'en')
+    return error('Выберите русский или английский язык.', 400)
   const text = body.text.trim()
   const provider = getProvider()
   if (!provider) {
@@ -82,7 +85,12 @@ export async function POST(request: Request) {
   if (!available()) return error('Много запросов. Повторите через минуту.', 429)
   const timeout = AbortSignal.timeout(48_000)
   try {
-    const meeting = await summarize(text, provider, AbortSignal.any([timeout, request.signal]))
+    const meeting = await summarize(
+      text,
+      provider,
+      AbortSignal.any([timeout, request.signal]),
+      language,
+    )
     return respond({ ...meeting, demo: false })
   } catch (e) {
     if (timeout.aborted || request.signal.aborted)
